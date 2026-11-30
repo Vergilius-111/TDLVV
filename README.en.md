@@ -1,6 +1,6 @@
 # TDLVV — Desktop To-Do List for Personal & Teamwork
 
-[中文说明 →](README.md) · Current version **v0.6.13** · [Download the latest release](https://github.com/Vergilius-111/TDLVV/releases/latest)
+[中文说明 →](README.md) · Current version **v0.6.14** · [Download the latest release](https://github.com/Vergilius-111/TDLVV/releases/latest)
 
 TDLVV is a task list that lives on your desktop: personal to-dos and team tasks in one window. Built on Electron, Windows and macOS share the same source code and data format.
 
@@ -12,12 +12,12 @@ Move the pointer away for 3 seconds and the window folds into a slim strip on yo
 
 ## Download and install
 
-Get the build from the [latest release](https://github.com/Vergilius-111/TDLVV/releases/latest). v0.6.13 ships two assets:
+Get the build from the [latest release](https://github.com/Vergilius-111/TDLVV/releases/latest). v0.6.14 ships two assets:
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| Windows | `TDLVV-Setup-v0.6.13.exe` | NSIS installer (x64), custom install folder, launches and shows the main window when setup finishes |
-| macOS | `TDLVV-mac-universal-v0.6.13.zip` | Universal archive containing `TDLVV-arm64.app` (Apple Silicon) and `TDLVV-x64.app` (Intel); drag the one matching your chip into Applications |
+| Windows | `TDLVV-Setup-v0.6.14.exe` | NSIS installer (x64), custom install folder, launches and shows the main window when setup finishes |
+| macOS | `TDLVV-mac-universal-v0.6.14.zip` | Universal archive containing `TDLVV-arm64.app` (Apple Silicon) and `TDLVV-x64.app` (Intel); drag the one matching your chip into Applications |
 
 > The builds are roughly 96 MB / 248 MB, beyond GitHub's 100 MB per-file limit for repositories, so they live as release assets rather than in the tree.
 >
@@ -41,6 +41,8 @@ A fresh install or an upgrade shows the main window on first launch so you can g
 
 The owner approves join requests and assigns one of three roles — Owner, Admin, Member — plus role tags (Design, Frontend, Customer Success, …). Tasks can be published to a role tag or to several selected members. Each member marks their own completion separately, and the owner sees a summary such as "3 done · 2 open". Presence is based on a heartbeat within the last 45 seconds.
 
+Member task counts are reported on a 30-second heartbeat and the panel shows the "as of" time. When a report is older than the threshold, the panel marks it **stale** and the summary treats that member as not reported, so an old number is never presented as current. Multi-assignee tasks count for every assignee, and statistics migrate with a member when identities are merged or revived.
+
 Invite codes are 6 characters and rotate every 10 minutes. Joined members identify the team by a stable 8-character `boardId`, so rotation does not break their connection. Each installation has a `clientId`, so leaving and rejoining does not create a duplicate "ghost" member with the same name.
 
 ![Teams and settings](docs/screenshots/12-teams-settings-en.png)
@@ -60,6 +62,8 @@ Codes are generated on the desktop app; open the link in a phone browser. The mo
 ### File collaboration
 
 A task can carry one original file. Each member who opens it gets a personal copy named `file-member.ext`, so edits never overwrite the original. When someone submits a new version, the owner or an admin confirms the replacement. The task folder defaults to `task-files` inside the install directory, and can be pointed at a NAS, a shared drive, or a synced cloud folder.
+
+Press `Ctrl+V` in the task box to paste a file, or drop a file anywhere on the window, and it becomes the attachment of the task you are about to publish; ordinary text and links paste as usual. If the file root (NAS, shared drive, cloud folder or another local disk) becomes temporarily unavailable, the app falls back automatically and flags it; once it is reachable again, a periodic probe switches back and moves the files to the desired folder — no manual setting change needed.
 
 ![Task detail: progress and attachment](docs/screenshots/07-task-detail-en.png)
 
@@ -81,7 +85,7 @@ Owners and admins can also request an **AI summary** for a team task: the origin
 
 ### Appearance and desktop behaviour
 
-- Mini strip: up to 5 to-dos, one line each; folds away after 3 seconds with the pointer outside
+- Mini strip: up to 5 to-dos, one line each; folds away after 3 seconds with the pointer outside, or at any time via the "Collapse to mini bar" button in the top-right corner
 - Dark / light / follow-system themes, three font sizes, rounded frameless window
 - Lives in the system tray / menu bar, can stay on top, can start at login
 - Task list, team notices, completed items and member management all switch within the same window
@@ -190,7 +194,7 @@ Get-ChildItem pc/test/*.test.js | ForEach-Object { node $_.FullName }
 for f in pc/test/*.test.js; do node "$f"; done
 ```
 
-Covers sync, member file copies, paths, persistence, import/export, invite code rotation, LAN-first resolution, reconnection, identity reuse, device codes and viewer permissions, update checks and startup behaviour. The `tunnel` / `discover` cases need public network access and may fail on restricted networks.
+Covers sync, member file copies, paths, persistence, import/export, invite code rotation, LAN-first resolution, reconnection, identity reuse, device codes and viewer permissions, update checks, startup behaviour, statistics freshness and multi-assignee counting, clipboard/drag-and-drop attachments, and file-root auto recovery. The `tunnel` / `discover` cases need public network access and may fail on restricted networks.
 
 ## Stack
 

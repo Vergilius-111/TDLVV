@@ -224,6 +224,8 @@
     '本团队待完成': 'Open in this team',
     '只统计未完成和未关闭': 'Unfinished and unclosed only',
     '等待成员客户端上报': 'Waiting for the member’s client',
+    '数据已过期': 'Stale data',
+    '截至': 'As of',
     '只同步待办数量，不同步任务内容；打开面板会拉取最新数据。': 'Only open counts are synced, not task content. Opening the panel pulls the latest data.',
     '成员进度': 'Member progress',
     '未完成': 'Open',
