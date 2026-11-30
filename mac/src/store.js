@@ -2,6 +2,7 @@
 // 数据模型 + 所有状态变更都收敛到这里（v3：多团队 / 角色 / 截止与提醒 / 头像）
 const crypto = require('crypto');
 const files = require('./files');
+const { HEARTBEAT_MS } = require('./renderer/stats');
 
 const CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 去掉易混字符 0/O/1/I
 const MEMBER_COLORS = ['#E57373', '#4DB6AC', '#7986CB', '#FFB74D', '#4FC3F7', '#AED581', '#BA68C8', '#FF8A65'];
@@ -188,7 +189,11 @@ function reviveMember(state, member) {
   if (!member) return null;
   const left = state.leftMembers || [];
   const idx = left.findIndex((m) => m && m.id === member.id);
-  if (idx >= 0) left.splice(idx, 1);
+  if (idx >= 0) {
+    // 复活时把退出记录里保存的上报统计带回来
+    if (!member.stats && left[idx].stats) member.stats = left[idx].stats;
+    left.splice(idx, 1);
+  }
   if (!(state.members || []).some((m) => m && m.id === member.id)) state.members.push(member);
   member.lastSeen = Date.now();
   member.online = true;
@@ -254,6 +259,13 @@ function remapMemberRefs(state, fromId, toId) {
   if (state.memberFiles && state.memberFiles[fromId]) {
     if (!state.memberFiles[toId]) state.memberFiles[toId] = state.memberFiles[fromId];
     delete state.memberFiles[fromId];
+  }
+  // 成员合并时把上报统计一并迁移，保留上报时间较新的一份，
+  // 否则 clientId 复用 / 幽灵成员合并后数字会丢失或残留旧值。
+  const from = (state.members || []).find((m) => m && m.id === fromId);
+  const to = (state.members || []).find((m) => m && m.id === toId);
+  if (from && to && from !== to && from.stats) {
+    if (!to.stats || (Number(from.stats.at) || 0) > (Number(to.stats.at) || 0)) to.stats = from.stats;
   }
 }
 
@@ -547,8 +559,15 @@ function apply(state, action, actorId) {
       if (!me) return false;
       const total = Math.max(0, Math.min(100000, Math.floor(Number(action.total) || 0)));
       const open = Math.max(0, Math.min(total, Math.floor(Number(action.open) || 0)));
-      if (me.stats && me.stats.total === total && me.stats.open === open) return false;
-      me.stats = { total, open, at: Date.now() };
+      const now = Date.now();
+      if (me.stats && me.stats.total === total && me.stats.open === open) {
+        // 低频心跳：数值没变也要刷新上报时间，否则成员离线后创建者无从判断
+        // 手里的数字是不是旧的。间隔内的重复上报直接忽略，避免 rev 无限增长。
+        if (now - (Number(me.stats.at) || 0) < HEARTBEAT_MS) return false;
+        me.stats.at = now;
+        break;
+      }
+      me.stats = { total, open, at: now };
       break;
     }
     case 'acceptFileUpdate': {
@@ -790,6 +809,7 @@ function apply(state, action, actorId) {
           avatar: removed.avatar || '',
           role: removed.role || 'member',
           roleTag: removed.roleTag || '',
+          stats: removed.stats || null,
           leftAt: Date.now()
         });
       }

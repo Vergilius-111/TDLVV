@@ -122,6 +122,16 @@ let inviteClock = null;
 let confirmResolver = null;
 let confirmDefaultOk = false;
 const lastStatsSig = new Map();
+const lastStatsAt = new Map();   // 每个团队上次上报的时间，用于低频心跳补报
+const lastStatsOnline = new Map(); // 上次看到的在线状态，用于断线重连后强制补报
+let memberStatsTimer = null;
+// 统计时效性：由 stats.js 提供（浏览器 window.TDLVV_STATS / Node require 共用），
+// 这里保留兜底，避免脚本未加载时界面报错。
+const STATS = (typeof window !== 'undefined' && window.TDLVV_STATS) || {};
+const STATS_REPORT_MS = STATS.REPORT_MS || 30000;
+const STATS_STALE_MS = STATS.STALE_MS || 90000;
+const statsStale = STATS.isStale || ((at, now, ms) => !at || now - Number(at) > ms);
+const statsClock = STATS.clockText || ((at) => new Date(Number(at) || 0).toTimeString().slice(0, 5));
 
 /* ---------------- 工具 ---------------- */
 function p2(n) { return String(n).padStart(2, '0'); }
@@ -581,6 +591,35 @@ function renderFileChip() {
   el.fileChip.title = pendingTaskFile.name;
 }
 
+const MAX_ATTACH_BYTES = 200 * 1024 * 1024;
+
+/** 把文件挂到「即将发布的任务」上：粘贴和拖入共用这一条入口，发布时随任务一起保存。
+    file 可以是浏览器 File，也可以是主进程读回来的 { name, size }（此时字节由 bytes 传入）。 */
+async function attachPendingFile(file, bytes) {
+  if (!file) return;
+  if (Number(file.size) > MAX_ATTACH_BYTES) { toast('文件不能超过 200MB'); return; }
+  try {
+    const data = bytes ? new Uint8Array(bytes) : new Uint8Array(await file.arrayBuffer());
+    if (!data.length) { toast('文件是空的'); return; }
+    if (data.length > MAX_ATTACH_BYTES) { toast('文件不能超过 200MB'); return; }
+    pendingTaskFile = { name: file.name || '任务文件', data, size: data.length };
+    renderFileChip();
+    toast('文件已附加，发布任务时会一起保存');
+  } catch (err) {
+    toast('读取文件失败，请重试');
+  }
+}
+
+/** 纯文本插入 textarea 光标处：只在「像路径但主进程没找到文件」时兜底还原文本 */
+function insertTextAtCursor(ta, text) {
+  const start = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
+  const end = ta.selectionEnd == null ? start : ta.selectionEnd;
+  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+  const pos = start + text.length;
+  try { ta.setSelectionRange(pos, pos); } catch (err) { /* ignore */ }
+  autoGrowTask();
+}
+
 function openAttachPanel(ctx) {
   if (!el.attachPanel) return;
   attachCtx = ctx || { mode: 'composer' };
@@ -657,7 +696,7 @@ function closeAttachPanel() {
 
 async function pickAttachFile(file) {
   if (!file) return;
-  if (file.size > 200 * 1024 * 1024) {
+  if (file.size > MAX_ATTACH_BYTES) {
     toast('文件不能超过 200MB');
     return;
   }
@@ -1887,8 +1926,12 @@ function countDone() {
 }
 
 function ownsTask(t, memberId) {
-  if (!t || !memberId) return false;
-  return t.assigneeId ? t.assigneeId === memberId : t.creatorId === memberId;
+  // 口径收敛到 stats.js（可单测）：多选指派时每个被指派人都算，
+  // 没有指派对象才退回创建者；旧数据只有 assigneeId 单值时由 assigneeIdsOf 兼容。
+  if (STATS.ownsTask) return STATS.ownsTask(t, memberId, assigneeIdsOf);
+  const ids = assigneeIdsOf(t);
+  if (ids.length) return ids.includes(memberId);
+  return t.creatorId === memberId;
 }
 
 function myTaskStats() {
@@ -1922,13 +1965,28 @@ function reportMemberStats() {
   if (!S) return;
   const mine = myTaskStats();
   const sig = `${mine.total}:${mine.open}`;
+  const now = Date.now();
   teams().forEach((team) => {
     if (team.kind === 'local' || !team.state || !team.meId) return;
-    if (lastStatsSig.get(team.id) === sig) return;
+    // 断线重连后强制补报一次，别让旧签名把新连接的第一批数据挡掉。
+    const wasOnline = lastStatsOnline.get(team.id);
+    const online = team.online !== false;
+    lastStatsOnline.set(team.id, online);
+    if (wasOnline === false && online) {
+      lastStatsSig.delete(team.id);
+      lastStatsAt.set(team.id, 0);
+    }
+    // 低频心跳：数值没变也定时补报，让创建者那边的 stats.at 保持新鲜。
+    // 以前只在数值变化时上报，成员一断线数字就冻结成「看起来实时」的旧值。
+    const due = now - (lastStatsAt.get(team.id) || 0) >= STATS_REPORT_MS;
+    if (!due && lastStatsSig.get(team.id) === sig) return;
     lastStatsSig.set(team.id, sig);
+    lastStatsAt.set(team.id, now);
+    // 失败时保留签名，5 秒后再试，避免每次界面重绘都发一次请求。
+    const retry = () => lastStatsAt.set(team.id, now - STATS_REPORT_MS + 5000);
     api.action(team.id, 'setMemberStats', { total: mine.total, open: mine.open }).then((r) => {
-      if (!r || !r.ok) lastStatsSig.delete(team.id);
-    }).catch(() => lastStatsSig.delete(team.id));
+      if (!r || !r.ok) retry();
+    }).catch(retry);
   });
 }
 
@@ -1942,6 +2000,22 @@ function openMemberStats(team, member) {
   if (api.refreshTeam && team.kind === 'client') {
     api.refreshTeam(team.id).then(() => refresh()).catch(() => {});
   }
+  // 面板开着的时候定时刷新：创建者端也能看到「截至时间」随时间变旧，
+  // 成员端则顺便拉一次最新状态，不再只靠状态推送碰运气。
+  if (memberStatsTimer) clearInterval(memberStatsTimer);
+  const panelTeamId = team.id;
+  memberStatsTimer = setInterval(() => {
+    if (!el.memberStatsPanel || el.memberStatsPanel.classList.contains('hidden')) {
+      clearInterval(memberStatsTimer);
+      memberStatsTimer = null;
+      return;
+    }
+    renderMemberStats();
+    const cur = teams().find((x) => x.id === panelTeamId);
+    if (api.refreshTeam && cur && cur.kind === 'client') {
+      api.refreshTeam(panelTeamId).then(() => refresh()).catch(() => {});
+    }
+  }, 3000);
 }
 
 function renderMemberStats() {
@@ -1955,7 +2029,10 @@ function renderMemberStats() {
     return;
   }
   const mine = member.id === team.meId;
-  const total = mine ? myTaskStats() : (member.stats || null);
+  const total = mine ? { open: myTaskStats().open, at: Date.now() } : (member.stats || null);
+  // 别人上报的数字带时间戳；超过阈值或本人已离线就不再当实时数字显示。
+  const stale = !mine && (!total || statsStale(total.at, Date.now(), STATS_STALE_MS));
+  const offline = memberPresence(team, member) === 'offline';
   const teamStats = memberTeamStats(team, member.id);
   el.memberStatsAvatar.textContent = avatarOf(member);
   el.memberStatsName.textContent = nameOf(member);
@@ -1963,9 +2040,13 @@ function renderMemberStats() {
   el.memberStatsSub.textContent = `${trText(role)} · ${presenceLabel(memberPresence(team, member))}`;
   // 这里只展示两个数量：该成员所有团队的待办总数、本团队的待完成数
   el.memberStatsTotal.textContent = total ? String(total.open) : '—';
-  el.memberStatsTotalSub.textContent = total
-    ? trText('所有团队合计')
-    : trText('等待成员客户端上报');
+  el.memberStatsTotal.classList.toggle('stale', !!(total && (stale || offline)));
+  const atText = total && Number(total.at) ? `${trText('截至')} ${statsClock(total.at)}` : '';
+  el.memberStatsTotalSub.textContent = !total
+    ? trText('等待成员客户端上报')
+    : (stale || offline)
+      ? [trText('数据已过期'), atText].filter(Boolean).join(' · ')
+      : trText('所有团队合计');
   el.memberStatsTeam.textContent = String(teamStats.open);
   el.memberStatsTeamSub.textContent = trText('只统计未完成和未关闭');
   el.memberStatsHint.textContent = trText('只同步待办数量，不同步任务内容；打开面板会拉取最新数据。');
@@ -1975,8 +2056,11 @@ function memberProgressSummary(team) {
   const out = { done: 0, open: 0, idle: 0, unknown: 0 };
   const members = (team.state && team.state.members) || [];
   members.forEach((m) => {
-    const s = m.id === team.meId ? myTaskStats() : (m.stats || null);
+    const mine = m.id === team.meId;
+    const s = mine ? { ...myTaskStats(), at: Date.now() } : (m.stats || null);
     if (!s) { out.unknown++; return; }
+    // 成员离线后上报值会冻结，过期的数字不能继续算成「已完成/未完成」
+    if (!mine && statsStale(s.at, Date.now(), STATS_STALE_MS)) { out.unknown++; return; }
     if (Number(s.open) > 0) out.open++;
     else if (Number(s.total) > 0) out.done++;
     else out.idle++;
@@ -4421,6 +4505,50 @@ function bind() {
   });
   el.newTask.addEventListener('input', autoGrowTask);
   el.newTask.addEventListener('focus', autoGrowTask);
+  // 从桌面复制文件后在输入框 Ctrl+V：直接附加成待发布任务的附件，不必再点右下角 💻
+  el.newTask.addEventListener('paste', async (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const inline = cd.files && cd.files[0];
+    if (inline) {
+      e.preventDefault();
+      await attachPendingFile(inline);
+      return;
+    }
+    const text = cd.getData('text/plain') || '';
+    const looksLikePath = /^\s*(?:[A-Za-z]:[\\/]|\/Users\/|file:\/\/)/.test(text);
+    // 普通文字粘贴完全放行、零延迟；只有像文件路径或剪贴板没有文本时才问主进程
+    if (!looksLikePath && text) return;
+    if (!api.readClipboardFiles) return;
+    e.preventDefault();
+    const r = await api.readClipboardFiles().catch(() => null);
+    if (r && r.ok && r.files && r.files.length) {
+      await attachPendingFile({ name: r.files[0].name, size: r.files[0].size }, r.files[0].data);
+    } else if (text) {
+      insertTextAtCursor(el.newTask, text);
+    }
+  });
+
+  // 直接把文件拖到窗口任意位置：默认附加到即将发布的任务
+  const dragHasFiles = (dt) => !!(dt && dt.types && Array.from(dt.types).includes('Files'));
+  const clearDropHint = () => { if (el.addBar) el.addBar.classList.remove('dropActive'); };
+  document.addEventListener('dragover', (e) => {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    e.preventDefault(); // 必须阻止，否则 Chromium 会把窗口导航到 file:// 导致白屏
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    if (el.addBar) el.addBar.classList.add('dropActive');
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget) clearDropHint();
+  });
+  document.addEventListener('drop', async (e) => {
+    if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+    // 附件弹窗内的拖放由面板自己处理，别重复附加
+    if (e.target && e.target.closest && e.target.closest('.attachDrop')) { clearDropHint(); return; }
+    e.preventDefault();
+    clearDropHint();
+    await attachPendingFile(e.dataTransfer.files[0]);
+  });
   el.btnAddTask.onclick = () => addTask();
   if (el.btnMiniNow) {
     el.btnMiniNow.onclick = () => {
@@ -4433,8 +4561,8 @@ function bind() {
       clearTimeout(edgeLeaveTimer);
       hoverInside = false;
       edgeHover = false;
-      // 收起后鼠标仍压在按钮原位置（现在是迷你条区域），短暂压制 hover 展开，
-      // 等用户真正把鼠标移走再移回来才展开。
+      // 按钮在右上角顶栏：收起瞬间指针可能还停在窗口上方，
+      // 短暂压制 hover 展开，等鼠标真正移走再移回来才展开。
       expandSuppressUntil = Date.now() + 700;
       setMini(true);
     };
@@ -4555,6 +4683,9 @@ function bind() {
   window.addEventListener('resize', closeMenu);
   // 兜底心跳：鼠标离开主界面满 3 秒自动收成迷你条（不依赖一次性 mouseleave 事件）
   setInterval(autoRestTick, 500);
+  // 独立于界面重绘的上报心跳：状态没变化时 render() 不会触发，
+  // 只靠 render() 上报会让「数字不变但成员仍在线」时 stats.at 一直不刷新。
+  setInterval(reportMemberStats, 5000);
 }
 
 /* ---------------- 启动 ---------------- */

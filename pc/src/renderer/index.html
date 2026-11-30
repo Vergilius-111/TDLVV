@@ -25,6 +25,12 @@
         </div>
       </div>
       <div class="ctrls">
+        <button class="ico miniNowBtn" id="btnMiniNow" title="马上收成迷你条" aria-label="马上收成迷你条">
+          <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 15h16" stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none"/>
+            <path d="M8 10l4-4 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".75"/>
+          </svg>
+        </button>
         <button class="ico" id="btnAddTeam" title="创建 / 加入团队">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none" opacity=".85"/>
@@ -86,12 +92,6 @@
       </div>
       <div class="composerFooter">
         <div class="composerTools">
-          <button class="addTaskBtn miniNowBtn" id="btnMiniNow" title="马上收成迷你条" aria-label="马上收成迷你条">
-            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 15h16" stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none"/>
-              <path d="M8 10l4-4 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".75"/>
-            </svg>
-          </button>
           <button class="addTaskBtn" id="btnAddTask" title="新增任务（Enter 发布，Shift+Enter / Ctrl+Enter 换行）" aria-label="新增任务">＋</button>
           <button class="linkBtn" id="linkUrlBtn" title="添加网页链接" aria-label="添加网页链接"><span class="linkIco">🌐</span></button>
           <button class="linkBtn" id="linkPathBtn" title="添加任务文件（可拖动或选择）" aria-label="添加任务文件"><span class="linkIco">💻</span></button>
@@ -644,6 +644,7 @@
   <div class="menu hidden" id="menu"></div>
   <div class="toast hidden" id="toast"></div>
 
+  <script src="stats.js"></script>
   <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>

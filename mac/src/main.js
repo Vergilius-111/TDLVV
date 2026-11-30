@@ -10,12 +10,14 @@ const { fileURLToPath } = require('url');
 
 const store = require('./store');
 const filePaths = require('./filepaths');
+const filesRootWatch = require('./filesRootWatch');
 const notify = require('./notify');
 const persist = require('./persist');
 const backup = require('./backup');
 const transfer = require('./transfer');
 const fileStoreModule = require('./files');
 const aiApi = require('./aiapi');
+const { readClipboardPaths } = require('./clipboardFiles');
 const summary = require('./summary');
 const workbuddy = require('./workbuddy');
 const { startHost, BEACON_PORT } = require('./server');
@@ -80,6 +82,7 @@ let nearbyPruneTimer = null;
 let reminderTimer = null;
 let inviteTimer = null;
 let backupTimer = null;
+let filesRootTimer = null;
 let dataDirty = false;
 const liveNotifications = new Set();
 
@@ -256,6 +259,7 @@ function storedTeam(t) {
     viewerCode: t.viewerCode || '',
     seenTaskIds: Array.isArray(t.seenTaskIds) ? t.seenTaskIds.slice(-5000) : null,
     filesRoot: t.filesRoot || '',
+    desiredFilesRoot: t.desiredFilesRoot || '',
     state: t.state
   };
 }
@@ -454,6 +458,7 @@ function applyTeamsData(data) {
     viewerCode: t.viewerCode || '',
     seenTaskIds: Array.isArray(t.seenTaskIds) ? t.seenTaskIds : null,
     filesRoot: t.filesRoot || '',
+    desiredFilesRoot: t.desiredFilesRoot || '',
     state: t.state,
     online: t.kind !== 'client',
     error: '',
@@ -532,6 +537,8 @@ function loadAll() {
         name: old.state.boardName,
         meId: old.me && old.me.id ? old.me.id : store.HOST_ID,
         state: old.state,
+        filesRoot: old.state.filesRoot || '',
+        desiredFilesRoot: old.state.filesRoot || '',
         tokens: oldTokens,
         online: true,
         error: '',
@@ -588,13 +595,19 @@ function bootHostTeam(t) {
   if (!t.state) return;
   if (!Array.isArray(t.state.pending)) t.state.pending = [];
   if (!t.state.inviteCode) t.state.inviteCode = store.makeInviteCode();
-  const preferredRoot = t.filesRoot || t.state.filesRoot || taskFilesRoot;
+  // 期望目录 = 用户配置的那一个（服务器共享 / 云盘 / 本机目录均可），必须记住，
+  // 否则回退到默认目录后就无法在恢复时自动切回。
+  const desiredRoot = filesRootWatch.desiredFor({ ...t, desiredFilesRoot: t.desiredFilesRoot || t.filesRoot }, taskFilesRoot);
+  t.desiredFilesRoot = desiredRoot;
   try {
-    storeForRoot(preferredRoot);
-    t.filesRoot = path.resolve(String(preferredRoot));
+    storeForRoot(desiredRoot);
+    t.filesRoot = path.resolve(String(desiredRoot));
+    // 目录可用：清掉上一次留下的「目录不可用」提示，避免提示一直挂着
+    if (filesRootWatch.isUnavailableError(t.error)) t.error = '';
   } catch (e) {
     t.filesRoot = taskFilesRoot;
-    setError(`团队文件目录不可用，已改用默认目录：${e.message}`);
+    t.error = filesRootWatch.unavailableMessage(desiredRoot, e);
+    push();
   }
   t.state.filesRoot = t.filesRoot;
   t.server = startHost({
@@ -637,6 +650,55 @@ function bootHostTeam(t) {
     push();
     startTunnel(t);
   }, 60);
+}
+
+// 探测期望目录是否恢复可用（能建目录且可写）。只读探测，不改变任何状态。
+function probeFilesRoot(root) {
+  const p = path.resolve(String(root || ''));
+  if (!p) return false;
+  try {
+    fs.mkdirSync(p, { recursive: true });
+    fs.accessSync(p, fs.constants.W_OK);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 后台定时检查：回退态的团队，一旦期望目录恢复，就把文件迁回去并切回。
+// 对服务器共享 / 云盘 / 个人电脑目录一视同仁，不看路径形式，只看能否读写。
+async function checkFilesRootRecovery() {
+  const fallen = ctx.teams.filter((t) => t.kind === 'host' && t.state && filesRootWatch.isFallback(t, taskFilesRoot));
+  if (!fallen.length) return;
+  for (const t of fallen) {
+    const desired = t.desiredFilesRoot;
+    if (!probeFilesRoot(desired)) continue;
+    const oldRoot = teamFileRoot(t);
+    try {
+      // 把回退期间写到默认目录的文件迁回期望目录；迁移函数内部会跳过已在目标位置的文件
+      if (absEq(oldRoot, desired) === false) {
+        await copyAllFilesToRoot(t.state, oldRoot, desired);
+      }
+      t.filesRoot = desired;
+      t.state.filesRoot = desired;
+      if (filesRootWatch.isUnavailableError(t.error)) t.error = '';
+      saveTeams();
+      push();
+    } catch (e) {
+      // 迁移失败时保持回退态，保留提示，下次再试（不丢数据）
+      t.error = filesRootWatch.unavailableMessage(desired, e);
+      push();
+    }
+  }
+}
+
+function absEq(a, b) {
+  try { return path.resolve(String(a || '')) === path.resolve(String(b || '')); } catch (e) { return false; }
+}
+
+function startFilesRootWatch() {
+  if (filesRootTimer) clearInterval(filesRootTimer);
+  filesRootTimer = setInterval(checkFilesRootRecovery, 15000);
 }
 
 function lanAddress() {
@@ -1576,6 +1638,10 @@ function createWindow() {
   });
 
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // 拖文件到窗口时，即使渲染层漏了 preventDefault，也不能让窗口导航到 file:// 白屏
+  win.webContents.on('will-navigate', (e, url) => {
+    if (/^file:/i.test(String(url || ''))) e.preventDefault();
+  });
   // 只在调试版（未打包或 --shot）里把渲染层日志打到 stdout；
   // 打包后的正式版没有控制台，写 stdout 反而可能触发 EPIPE
   if (IS_DEV || SHOT) {
@@ -2124,7 +2190,9 @@ function registerIpc() {
       }
       fs.mkdirSync(path.join(newRoot, t.state.boardId), { recursive: true });
       t.filesRoot = newRoot;
+      t.desiredFilesRoot = newRoot;
       t.state.filesRoot = newRoot;
+      if (filesRootWatch.isUnavailableError(t.error)) t.error = '';
       t.state.rev = (Number(t.state.rev) || 0) + 1;
       saveTeams();
       push();
@@ -2198,6 +2266,7 @@ function registerIpc() {
       kind: 'host',
       name,
       filesRoot: root,
+      desiredFilesRoot: root,
       meId: store.HOST_ID,
       state,
       tokens: {},
@@ -2434,6 +2503,24 @@ function registerIpc() {
       return err ? { ok: false, error: err } : { ok: true };
     } catch (err) {
       return { ok: false, error: String((err && err.message) || '打开路径失败') };
+    }
+  });
+
+  /** 复制文件后在输入框 Ctrl+V：主进程读系统剪贴板里的文件路径并返回第一个文件的字节 */
+  ipcMain.handle('clipboard:readFilePaths', async () => {
+    try {
+      const paths = readClipboardPaths(clipboard, process.platform);
+      for (const p of paths) {
+        let st;
+        try { st = fs.statSync(p); } catch (err) { continue; }
+        if (!st.isFile()) continue;
+        if (st.size > 200 * 1024 * 1024) return { ok: false, error: '文件不能超过 200MB' };
+        const data = new Uint8Array(fs.readFileSync(p));
+        return { ok: true, files: [{ name: path.basename(p), data, size: data.length }] };
+      }
+      return { ok: true, files: [] };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
     }
   });
 
@@ -3117,7 +3204,9 @@ if (!gotLock) {
     applyAutoStart();
     reminderTimer = setInterval(checkReminders, 20000);
     inviteTimer = setInterval(refreshInviteCodes, 20000);
+    startFilesRootWatch();
     setTimeout(checkReminders, 3000);
+    setTimeout(checkFilesRootRecovery, 4000);
     startUpdateCheck();
     if (ctx.portalCode) startPortalService(); // 配了主页设备码才常驻服务与隧道
     setTimeout(push, 300);
@@ -3147,6 +3236,7 @@ if (!gotLock) {
     if (statusTimer) clearInterval(statusTimer);
     if (beaconTimer) clearInterval(beaconTimer);
     if (nearbyPruneTimer) clearInterval(nearbyPruneTimer);
+    if (filesRootTimer) clearInterval(filesRootTimer);
     if (reminderTimer) clearInterval(reminderTimer);
     if (backupTimer) clearInterval(backupTimer);
     if (updateTimer) clearInterval(updateTimer);

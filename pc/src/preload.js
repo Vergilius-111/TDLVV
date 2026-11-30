@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld('api', {
   open: (url) => ipcRenderer.invoke('open:external', url),
   openPath: (target) => ipcRenderer.invoke('open:path', target),
   attachFile: (payload) => ipcRenderer.invoke('task:attachFile', payload),
+  readClipboardFiles: () => ipcRenderer.invoke('clipboard:readFilePaths'),
   openTaskFile: (payload) => ipcRenderer.invoke('task:openFile', payload),
   openTaskFolder: (payload) => ipcRenderer.invoke('task:openFolder', payload),
   previewTaskFile: (payload) => ipcRenderer.invoke('task:previewFile', payload),

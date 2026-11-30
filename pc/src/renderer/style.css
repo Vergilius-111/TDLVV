@@ -564,6 +564,8 @@ button, input, textarea, select { font-family: inherit; }
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 .theme-dark .addBar { background: rgba(255, 255, 255, 0.07); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+/* 文件拖进窗口时的落点提示：松手即附加到待发布任务 */
+.addBar.dropActive { outline: 2px dashed var(--accent); outline-offset: -4px; background: rgba(184, 145, 42, 0.12); }
 
 .composerTop { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; min-width: 0; flex-wrap: nowrap; }
 .targetLabel {
@@ -648,6 +650,7 @@ button, input, textarea, select { font-family: inherit; }
   justify-content: center;
 }
 .addTaskBtn:hover { background: rgba(184, 145, 42, 0.12); }
+/* 「马上收成迷你条」现在位于右上角 .ctrls，尺寸与 hover 由 .ico 提供 */
 .miniNowBtn { color: var(--muted); }
 .miniNowBtn svg { display: block; }
 .composerTools {
@@ -1348,6 +1351,8 @@ button, input, textarea, select { font-family: inherit; }
 }
 .memberStatLabel { font-size: 10px; color: var(--muted); line-height: 1.4; }
 .memberStatValue { margin-top: 2px; font-size: 22px; font-weight: 700; line-height: 1.3; }
+/* 成员长时间没上报：数字仍在，但要明显看出它不是实时值 */
+.memberStatValue.stale { opacity: 0.45; }
 .memberStatSub { min-height: 28px; margin-top: 2px; font-size: 9.5px; line-height: 1.5; color: var(--muted); }
 
 .mgMain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
